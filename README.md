@@ -8,7 +8,7 @@ There is intentionally no UI, database, or write operation. This repository
 represents the consumer side of the API contract and is the place to develop
 client-facing behavior and cross-repository integration tests.
 
-Start the API in `test-01`, then run one of these commands:
+Start the API in `test-01` first, then run one of these commands:
 
 ```bash
 uv run test-02 health
