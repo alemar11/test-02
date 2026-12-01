@@ -93,7 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--timeout",
         type=_timeout,
         default=5.0,
-        help="Request timeout in seconds (must be finite and positive)",
+        help="Request timeout in seconds (must be finite and positive, default: %(default)s)",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("health", help="Read API health")
