@@ -7,7 +7,7 @@ from typing import Any
 
 import requests
 
-from test_02.client import MAX_BATCH_IDS, MAX_PAGE, ApiClient, ApiError
+from test_02.client import MAX_BATCH_IDS, MAX_PAGE, ApiClient, ApiError, max_page
 
 
 def collection_envelope(
@@ -2355,6 +2355,11 @@ class ApiClientTests(unittest.TestCase):
 
                 with self.assertRaisesRegex(ApiError, message):
                     client.discover_items()
+
+
+class MaxPageTests(unittest.TestCase):
+    def test_max_page_returns_largest_page_number(self) -> None:
+        self.assertEqual(max_page(), 9_007_199_254_740_991)
 
 
 if __name__ == "__main__":

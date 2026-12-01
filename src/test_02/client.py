@@ -148,6 +148,11 @@ _ECMASCRIPT_TRIM_CHARACTERS = (
 )
 
 
+def max_page() -> int:
+    """Return the largest page number the client accepts."""
+    return MAX_PAGE
+
+
 def _characters_in(*ranges: tuple[int, int]) -> frozenset[str]:
     return frozenset(
         chr(codepoint)
