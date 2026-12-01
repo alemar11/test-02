@@ -7,7 +7,13 @@ from typing import Any
 
 import requests
 
-from test_02.client import MAX_BATCH_IDS, MAX_PAGE, ApiClient, ApiError
+from test_02.client import (
+    MAX_BATCH_IDS,
+    MAX_PAGE,
+    ApiClient,
+    ApiError,
+    max_batch_ids,
+)
 
 
 def collection_envelope(
@@ -1232,6 +1238,9 @@ class ApiClientTests(unittest.TestCase):
                 )
 
                 self.assertEqual(client.get_items(ids), response)
+
+    def test_max_batch_ids_returns_the_batch_limit(self) -> None:
+        self.assertEqual(max_batch_ids(), MAX_BATCH_IDS)
 
     def test_invalid_batch_ids_fail_before_a_request(self) -> None:
         invalid_ids: tuple[Any, ...] = (

@@ -875,6 +875,10 @@ def _item_path_segment(item_id: str) -> str:
         return "%2E%2E"
     return encoded_item_id
 
+def max_batch_ids() -> int:
+    return MAX_BATCH_IDS
+
+
 def _validate_batch_ids(ids: Any) -> list[str]:
     if type(ids) is not list:
         raise ApiError("invalid batch ids: expected a list")
