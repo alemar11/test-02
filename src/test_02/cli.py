@@ -87,7 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--base-url",
         default="http://127.0.0.1:3000",
-        help="Base URL of the test-01 API",
+        help="Base URL of the test-01 API (default: %(default)s)",
     )
     parser.add_argument(
         "--timeout",
