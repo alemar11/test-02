@@ -7,6 +7,7 @@ provided by [`test-01`](https://github.com/alemar11/test-01).
 There is intentionally no UI, database, or write operation. This repository
 represents the consumer side of the API contract and is the place to develop
 client-facing behavior and cross-repository integration tests.
+See [`VISION.md`](VISION.md) for what the project welcomes and refuses.
 
 Start the API in `test-01`, then run one of these commands:
 
