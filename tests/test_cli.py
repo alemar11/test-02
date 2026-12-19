@@ -295,6 +295,25 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(errors, f"error: GET /api/items returned {message}\n")
 
     @patch("test_02.cli.ApiClient")
+    def test_items_keeps_the_page_abbreviation_next_to_priority(self, client_class) -> None:
+        client_class.return_value.discover_items.return_value = {}
+        for arguments, priority in (
+            (["--p", "2"], None),
+            (["--p=2"], None),
+            (["--page", "2"], None),
+            (["--p", "2", "--priority", "high"], "high"),
+        ):
+            with self.subTest(arguments=arguments):
+                client_class.return_value.discover_items.reset_mock()
+
+                result, _, errors = run_cli(["items", *arguments])
+
+                self.assertEqual((result, errors), (0, ""))
+                options = client_class.return_value.discover_items.call_args.kwargs
+                self.assertEqual(options["page"], 2)
+                self.assertEqual(options["priority"], priority)
+
+    @patch("test_02.cli.ApiClient")
     def test_priority_is_rejected_before_client_creation_when_unsupported(
         self,
         client_class,
