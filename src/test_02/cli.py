@@ -5,7 +5,7 @@ import math
 import sys
 from collections.abc import Sequence
 
-from .client import MAX_PAGE, ApiClient, ApiError
+from .client import ITEM_PRIORITIES, MAX_PAGE, ApiClient, ApiError
 
 
 def _positive_int(value: str) -> int:
@@ -113,9 +113,18 @@ def build_parser() -> argparse.ArgumentParser:
     items.add_argument("--category", help="Exact category filter")
     items.add_argument("--label", help="Exact label membership filter")
     items.add_argument("--q", help="Case-insensitive item name search")
-    items.add_argument("--sort", choices=("id", "name", "status", "category"))
+    items.add_argument(
+        "--priority",
+        choices=ITEM_PRIORITIES,
+        help="Exact priority filter",
+    )
+    items.add_argument(
+        "--sort",
+        choices=("id", "name", "status", "category", "priority"),
+    )
     items.add_argument("--order", choices=("asc", "desc"))
-    items.add_argument("--page", type=_page, default=1)
+    # Keep "--p" as "--page": "--priority" makes the abbreviation ambiguous.
+    items.add_argument("--page", "--p", type=_page, default=1)
     items.add_argument("--limit", type=_limit, default=20)
     batch = commands.add_parser("batch", help="Read a bounded batch of items")
     batch.add_argument("ids", nargs="+", metavar="ID", help="Item IDs to read")
@@ -168,6 +177,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 category=args.category,
                 label=args.label,
                 q=args.q,
+                priority=args.priority,
                 sort=args.sort,
                 order=args.order,
                 page=args.page,

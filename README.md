@@ -19,6 +19,8 @@ uv run test-02 item item-1
 uv run test-02 vocabulary
 uv run test-02 items
 uv run test-02 items --label featured --status active --sort name --limit 5
+uv run test-02 items --priority high --sort name
+uv run test-02 items --sort priority --order desc
 uv run test-02 batch item-2 missing item-1
 uv run test-02 facets --label read-only --status active
 uv run test-02 summary
@@ -29,10 +31,11 @@ Use global `--base-url` and `--timeout` options before the command to point the
 client at another local API instance and set a finite, positive request timeout
 in seconds. The default timeout is `5.0`; invalid timeout values are rejected
 by the argument parser before the client or network is used. The `items`
-command supports `--status`, `--category`, `--label`, `--q`, `--sort`,
-`--order`, `--page`, and `--limit`. Supported sort values are `id`, `name`,
-`status`, and, when advertised by the provider, `category`. It prints
-deterministic, sorted-key JSON with the complete discovery envelope:
+command supports `--status`, `--category`, `--label`, `--q`, `--priority`,
+`--sort`, `--order`, `--page`, and `--limit`. Supported sort values are `id`,
+`name`, `status`, and, when advertised by the provider, `category` and
+`priority`. It prints deterministic, sorted-key JSON with the complete
+discovery envelope:
 
 ```json
 {
@@ -92,6 +95,26 @@ malformed collection envelopes also have distinct `ApiError` messages.
 `{ "data": [...] }` response compatibility and returns only the data array.
 Category sorting uses the provider's ordinal comparison, defaults to ascending
 order, and uses ascending item ID as the tie-breaker in either direction.
+
+### Priority
+
+`--priority` and `priority=` keep only items with exactly that priority: `low`,
+`normal`, or `high`. `sort="priority"` ranks `low < normal < high`, not
+alphabetically. `desc` reverses the rank, while ties keep ascending item ID.
+
+```python
+high = client.discover_items(priority="high", sort="name")
+ranked = client.discover_items(sort="priority", order="desc")
+```
+
+The provider filters and sorts the complete catalog before it paginates; the
+client never reorders a page. Both options need a provider that supports
+priority. The response `query` contains `priority` only when the filter was
+sent, and the client rejects metadata that does not match the request. When a
+call filters or sorts by priority, every returned item must have a valid
+priority that matches the filter, otherwise the client raises `ApiError`. Other
+calls also accept items without the field. Facets, summaries, and the CSV export
+do not support priority.
 
 ## Item details
 
@@ -308,11 +331,12 @@ for item in client.iter_items(
     print(item["id"], item["name"])
 ```
 
-The iterator accepts the same status, category, label, query, sort, and order
-filters as `discover_items()`. `page_size` must be an integer from 1 through
-100 and defaults to 100. `max_pages` must be positive and defaults to 1000.
-No request is made until the iterator is advanced. It requests page 1 first,
-including for an empty result, then fetches one subsequent page at a time.
+The iterator accepts the same status, category, label, query, priority, sort,
+and order options as `discover_items()` and sends them with every page.
+`page_size` must be an integer from 1 through 100 and defaults to 100.
+`max_pages` must be positive and defaults to 1000. No request is made until the
+iterator is advanced. It requests page 1 first, including for an empty result,
+then fetches one subsequent page at a time.
 
 Each page is validated with `discover_items()` before any item from that page
 is yielded. The iterator also requires the reported total and page count to
@@ -329,15 +353,15 @@ The `export` command writes the complete matching catalog to standard output:
 uv run test-02 export --sort name --order asc --page-size 100 --max-pages 1000
 ```
 
-It supports the same status, category, label, query, sort, and order filters as
-`items`, plus `--page-size` (1 through 100, default 100) and `--max-pages`
-(positive integer, default 1000). The CSV columns are `id`, `name`, `status`,
-`category`, and `labels`; labels is a compact JSON array in the provider's
-order. Standard-library CSV quoting preserves commas, quotes, and newlines in
-source values. The complete iterator is consumed before the header or any row
-is written, so a later-page or malformed-record failure leaves stdout empty and
-uses the existing `error: ...` stderr response. Empty results write the header
-only.
+It supports the same status, category, label, query, and order options as
+`items`, sorting by `id`, `name`, or `status`, plus `--page-size` (1 through
+100, default 100) and `--max-pages` (positive integer, default 1000). The CSV
+columns are `id`, `name`, `status`, `category`, and `labels`; labels is a
+compact JSON array in the provider's order. Standard-library CSV quoting
+preserves commas, quotes, and newlines in source values. The complete iterator
+is consumed before the header or any row is written, so a later-page or
+malformed-record failure leaves stdout empty and uses the existing `error: ...`
+stderr response. Empty results write the header only.
 
 ## Facet insights
 
@@ -488,6 +512,11 @@ Then run `uv run test-02 --base-url http://127.0.0.1:3000 capabilities` and
 `uv run test-02 --base-url http://127.0.0.1:3000 items --sort category --order desc`
 from this repository. The result must preserve the full discovery envelope,
 category ordering, ID tie-breaker, filters, and pagination metadata.
+
+Priority filtering and sorting are tested against the `test-01` provider
+candidate at commit `30ef42639afcfaa1b128878517ff4b4e9d538808`. It adds
+`priority` to every item and to the `query` metadata of requests that filter by
+it, so calls that do not use priority keep the eight-field `query` object.
 
 The facet tests mirror the separate provider contract from
 [provider PR #61](https://github.com/alemar11/test-01/pull/61), verified at

@@ -9,6 +9,40 @@ from test_02.cli import main
 from test_02.client import ApiError
 
 
+def items_envelope(
+    data: list[dict[str, object]],
+    query: dict[str, object],
+) -> dict[str, object]:
+    return {
+        "data": data,
+        "pagination": {
+            "page": 1,
+            "limit": 20,
+            "total": len(data),
+            "totalPages": 1 if data else 0,
+        },
+        "query": {
+            "status": None,
+            "category": None,
+            "label": None,
+            "q": None,
+            "sort": None,
+            "order": None,
+            "page": 1,
+            "limit": 20,
+            **query,
+        },
+    }
+
+
+def run_cli(arguments: list[str]) -> tuple[int, str, str]:
+    output = io.StringIO()
+    errors = io.StringIO()
+    with redirect_stdout(output), redirect_stderr(errors):
+        result = main(arguments)
+    return result, output.getvalue(), errors.getvalue()
+
+
 class CliTests(unittest.TestCase):
     @patch("test_02.cli.ApiClient")
     def test_capabilities_prints_deterministic_sorted_key_json(self, client_class) -> None:
@@ -148,6 +182,7 @@ class CliTests(unittest.TestCase):
             category="core-service",
             label="featured",
             q="first",
+            priority=None,
             sort="name",
             order="desc",
             page=1,
@@ -183,12 +218,133 @@ class CliTests(unittest.TestCase):
             category=None,
             label=None,
             q=None,
+            priority=None,
             sort="category",
             order=None,
             page=1,
             limit=1,
         )
         self.assertEqual(output.getvalue(), json.dumps(envelope, indent=2, sort_keys=True) + "\n")
+
+    def test_items_sends_priority_options_and_prints_sorted_json(self) -> None:
+        cases = (
+            (
+                ["--sort", "priority"],
+                {"sort": "priority"},
+                {"sort": "priority", "order": "asc"},
+                [{"priority": "low", "id": "item-2"}, {"priority": "high", "id": "item-1"}],
+            ),
+            (
+                ["--sort", "priority", "--order", "desc"],
+                {"sort": "priority", "order": "desc"},
+                {"sort": "priority", "order": "desc"},
+                [{"priority": "high", "id": "item-1"}, {"priority": "low", "id": "item-2"}],
+            ),
+            (
+                ["--priority", "high", "--status", "active"],
+                {"priority": "high", "status": "active"},
+                {"priority": "high", "status": "active"},
+                [{"priority": "high", "id": "item-1"}],
+            ),
+            (
+                ["--priority", "normal"],
+                {"priority": "normal"},
+                {"priority": "normal"},
+                [],
+            ),
+        )
+        for arguments, params, query, data in cases:
+            with self.subTest(arguments=arguments):
+                envelope = items_envelope(data, query)
+
+                with patch("test_02.client.requests.Session") as session_class:
+                    session_class.return_value.get.return_value.json.return_value = envelope
+                    result, output, errors = run_cli(["items", *arguments])
+
+                self.assertEqual(result, 0)
+                self.assertEqual(errors, "")
+                self.assertEqual(
+                    output,
+                    json.dumps(envelope, indent=2, sort_keys=True) + "\n",
+                )
+                session_class.return_value.get.assert_called_once_with(
+                    "http://127.0.0.1:3000/api/items",
+                    timeout=5.0,
+                    params={**params, "page": 1, "limit": 20},
+                )
+
+    def test_items_reports_inconsistent_priority_responses_on_stderr(self) -> None:
+        cases = (
+            (
+                items_envelope([{"id": "item-1", "priority": "low"}], {"priority": "high"}),
+                "invalid item priority",
+            ),
+            (
+                items_envelope([{"id": "item-1", "priority": "high"}], {}),
+                "invalid query metadata",
+            ),
+        )
+        for envelope, message in cases:
+            with self.subTest(message=message):
+                with patch("test_02.client.requests.Session") as session_class:
+                    session_class.return_value.get.return_value.json.return_value = envelope
+                    result, output, errors = run_cli(["items", "--priority", "high"])
+
+                self.assertEqual(result, 1)
+                self.assertEqual(output, "")
+                self.assertEqual(errors, f"error: GET /api/items returned {message}\n")
+
+    @patch("test_02.cli.ApiClient")
+    def test_items_keeps_the_page_abbreviation_next_to_priority(self, client_class) -> None:
+        client_class.return_value.discover_items.return_value = {}
+        for arguments, priority in (
+            (["--p", "2"], None),
+            (["--p=2"], None),
+            (["--page", "2"], None),
+            (["--p", "2", "--priority", "high"], "high"),
+        ):
+            with self.subTest(arguments=arguments):
+                client_class.return_value.discover_items.reset_mock()
+
+                result, _, errors = run_cli(["items", *arguments])
+
+                self.assertEqual((result, errors), (0, ""))
+                options = client_class.return_value.discover_items.call_args.kwargs
+                self.assertEqual(options["page"], 2)
+                self.assertEqual(options["priority"], priority)
+
+    @patch("test_02.cli.ApiClient")
+    def test_priority_is_rejected_before_client_creation_when_unsupported(
+        self,
+        client_class,
+    ) -> None:
+        cases = (
+            (["items", "--priority", "urgent"], "argument --priority: invalid choice"),
+            (["items", "--priority", "HIGH"], "argument --priority: invalid choice"),
+            (["items", "--priority", ""], "argument --priority: invalid choice"),
+            (["items", "--priority"], "argument --priority: expected one argument"),
+            (["facets", "--priority", "high"], "unrecognized arguments"),
+            (["summary", "--priority", "high"], "unrecognized arguments"),
+            (["export", "--priority", "high"], "unrecognized arguments"),
+            (["export", "--sort", "priority"], "argument --sort: invalid choice"),
+        )
+        for arguments, message in cases:
+            with self.subTest(arguments=arguments):
+                output = io.StringIO()
+                errors = io.StringIO()
+
+                with (
+                    redirect_stdout(output),
+                    redirect_stderr(errors),
+                    self.assertRaises(SystemExit) as raised,
+                ):
+                    main(arguments)
+
+                self.assertEqual(raised.exception.code, 2)
+                self.assertEqual(output.getvalue(), "")
+                self.assertIn(message, errors.getvalue())
+
+        client_class.assert_not_called()
 
     @patch("test_02.cli.ApiClient")
     def test_facets_prints_deterministic_filtered_label_counts(self, client_class) -> None:
