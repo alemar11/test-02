@@ -272,9 +272,6 @@ returns the validated provider envelope:
     "total": 1
   },
   "insights": {
-    "byStatus": {
-      "active": 1
-    },
     "filters": {
       "category": null,
       "label": "support",
@@ -289,11 +286,11 @@ returns the validated provider envelope:
 
 The client validates every required summary and insight field, non-negative
 integer counts, status and category grouping totals, matching versus global
-totals, matching status insights, and the echoed filters. Required fields are
-subset-checked so additive provider metadata remains compatible. Empty filtered
-sets are valid when matching totals are zero and grouping maps are empty. Blank
-or non-string filters fail before a request; transport, HTTP, invalid-JSON,
-top-level-shape, and summary-shape errors remain distinct `ApiError` failures.
+totals, and the echoed filters. Required fields are subset-checked so additive
+provider metadata remains compatible. Empty filtered sets are valid when
+matching totals are zero and grouping maps are empty. Blank or non-string
+filters fail before a request; transport, HTTP, invalid-JSON, top-level-shape,
+and summary-shape errors remain distinct `ApiError` failures.
 The client consumes these aggregates directly and never recounts downloaded
 items.
 
@@ -457,9 +454,11 @@ The item-summary client contract is also checked against `test-01` `main` at
 [provider commit
 `19179395350920916f348485dab8d70bd000780c`](https://github.com/alemar11/test-01/commit/19179395350920916f348485dab8d70bd000780c).
 That provider advertises schema-version-1 `item-summary` compatibility and
-serves the complete `data` plus `insights` envelope documented above. The
-network-free client tests exercise full, filtered, empty, additive, malformed,
-and cross-field-inconsistent responses without changing provider state.
+serves the complete `data` plus `insights` envelope documented above. It also
+sends `insights.byStatus`, a copy of `data.byStatus` that the client accepts but
+does not require or check. The network-free client tests exercise full, filtered,
+empty, additive, malformed, and cross-field-inconsistent responses without
+changing provider state.
 
 The discovery shape remains tested against the label-aware `test-01` contract from
 [provider PR #60](https://github.com/alemar11/test-01/pull/60), verified at

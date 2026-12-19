@@ -69,7 +69,6 @@ def summary_envelope(
     by_category: dict[str, int] | None = None,
     global_total: int = 2,
     matching: int | None = None,
-    insight_by_status: dict[str, int] | None = None,
     filters: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     status_counts = by_status if by_status is not None else {"active": 2}
@@ -87,11 +86,6 @@ def summary_envelope(
         "insights": {
             "total": global_total,
             "matching": total if matching is None else matching,
-            "byStatus": (
-                copy.deepcopy(status_counts)
-                if insight_by_status is None
-                else insight_by_status
-            ),
             "filters": filters
             if filters is not None
             else {
@@ -1629,7 +1623,14 @@ class ApiClientTests(unittest.TestCase):
             },
         )
 
-        for response, options in ((full, {}), (empty, {"q": "missing"})):
+        with_insight_status = summary_envelope()
+        with_insight_status["insights"]["byStatus"] = {"active": 2}
+
+        for response, options in (
+            (full, {}),
+            (empty, {"q": "missing"}),
+            (with_insight_status, {}),
+        ):
             with self.subTest(response=response):
                 session = FakeSession(FakeResponse(response))
                 client = ApiClient(
@@ -2252,11 +2253,6 @@ class ApiClientTests(unittest.TestCase):
 
         global_below_matching = summary_envelope(global_total=1)
         invalid_envelopes.append(global_below_matching)
-
-        inconsistent_insight_status = summary_envelope(
-            insight_by_status={"inactive": 2}
-        )
-        invalid_envelopes.append(inconsistent_insight_status)
 
         incomplete_filters = summary_envelope()
         del incomplete_filters["insights"]["filters"]["label"]

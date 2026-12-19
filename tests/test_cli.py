@@ -251,7 +251,6 @@ class CliTests(unittest.TestCase):
                     "label": None,
                     "q": None,
                 },
-                "byStatus": {"inactive": 1, "active": 1},
             },
             "data": {
                 "total": 2,
@@ -291,7 +290,6 @@ class CliTests(unittest.TestCase):
             "insights": {
                 "total": 2,
                 "matching": 1,
-                "byStatus": {"active": 1},
                 "filters": {
                     "status": "active",
                     "category": "support-service",
