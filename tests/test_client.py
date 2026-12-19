@@ -10,6 +10,18 @@ import requests
 from test_02.client import MAX_BATCH_IDS, MAX_PAGE, ApiClient, ApiError
 
 
+LEGACY_QUERY: dict[str, Any] = {
+    "status": None,
+    "category": None,
+    "label": None,
+    "q": None,
+    "sort": None,
+    "order": None,
+    "page": 1,
+    "limit": 20,
+}
+
+
 def collection_envelope(
     *,
     data: list[dict[str, Any]] | None = None,
@@ -20,16 +32,7 @@ def collection_envelope(
         "pagination": {"page": 1, "limit": 20, "total": 1, "totalPages": 1},
         "query": query
         if query is not None
-        else {
-            "status": None,
-            "category": None,
-            "label": None,
-            "q": None,
-            "sort": None,
-            "order": None,
-            "page": 1,
-            "limit": 20,
-        },
+        else dict(LEGACY_QUERY),
     }
 
 
@@ -815,6 +818,104 @@ class ApiClientTests(unittest.TestCase):
             ],
         )
 
+    def test_iter_items_forwards_priority_options_on_every_page(self) -> None:
+        for order, priorities in (
+            (None, ("low", "normal", "high")),
+            ("desc", ("high", "normal", "low")),
+        ):
+            with self.subTest(order=order):
+                query = {**LEGACY_QUERY, "sort": "priority", "order": order or "asc"}
+                items = [
+                    {"id": f"item-{priority}", "priority": priority}
+                    for priority in priorities
+                ]
+                session = QueuedSession(
+                    [
+                        FakeResponse(
+                            paged_collection_envelope(
+                                page=page,
+                                limit=1,
+                                total=3,
+                                total_pages=3,
+                                data=[item],
+                                query=query,
+                            )
+                        )
+                        for page, item in enumerate(items, start=1)
+                    ]
+                )
+                client = ApiClient("http://api.example.test", session=session)  # type: ignore[arg-type]
+
+                self.assertEqual(
+                    list(client.iter_items(sort="priority", order=order, page_size=1)),
+                    items,
+                )
+                expected_params = {"sort": "priority"}
+                if order is not None:
+                    expected_params["order"] = order
+                self.assertEqual(
+                    [params for _, _, params in session.calls],
+                    [{**expected_params, "page": page, "limit": 1} for page in (1, 2, 3)],
+                )
+
+    def test_iter_items_forwards_the_priority_filter_on_every_page(self) -> None:
+        query = {**LEGACY_QUERY, "status": "active", "priority": "high"}
+        items = [
+            {"id": "item-1", "priority": "high"},
+            {"id": "item-2", "priority": "high"},
+        ]
+        session = QueuedSession(
+            [
+                FakeResponse(
+                    paged_collection_envelope(
+                        page=page,
+                        limit=1,
+                        total=2,
+                        total_pages=2,
+                        data=[item],
+                        query=query,
+                    )
+                )
+                for page, item in enumerate(items, start=1)
+            ]
+        )
+        client = ApiClient("http://api.example.test", session=session)  # type: ignore[arg-type]
+
+        self.assertEqual(
+            list(client.iter_items(priority="high", status="active", page_size=1)),
+            items,
+        )
+        self.assertEqual(
+            [params for _, _, params in session.calls],
+            [
+                {"status": "active", "priority": "high", "page": page, "limit": 1}
+                for page in (1, 2)
+            ],
+        )
+
+    def test_iter_items_rejects_a_later_page_with_an_inconsistent_priority(self) -> None:
+        session = QueuedSession(
+            [
+                FakeResponse(
+                    paged_collection_envelope(
+                        page=page,
+                        limit=1,
+                        total=2,
+                        total_pages=2,
+                        data=[{"id": f"item-{page}", "priority": priority}],
+                        query={**LEGACY_QUERY, "priority": "high"},
+                    )
+                )
+                for page, priority in ((1, "high"), (2, "low"))
+            ]
+        )
+        client = ApiClient("http://api.example.test", session=session)  # type: ignore[arg-type]
+        items = client.iter_items(priority="high", page_size=1)
+
+        self.assertEqual(next(items), {"id": "item-1", "priority": "high"})
+        with self.assertRaisesRegex(ApiError, "item priority"):
+            next(items)
+
     def test_iter_items_requests_once_for_empty_results(self) -> None:
         session = QueuedSession(
             [
@@ -869,6 +970,7 @@ class ApiClientTests(unittest.TestCase):
             {"sort": "created"},
             {"order": "asc"},
             {"label": "  "},
+            {"priority": "urgent"},
         )
 
         for options in invalid_options:
@@ -1462,6 +1564,166 @@ class ApiClientTests(unittest.TestCase):
             ],
         )
 
+    def test_discover_items_filters_by_priority_and_preserves_additive_data(self) -> None:
+        for priority in ("low", "normal", "high"):
+            with self.subTest(priority=priority):
+                response = collection_envelope(
+                    data=[{"id": "item-1", "priority": priority, "owner": "team-a"}],
+                    query={**LEGACY_QUERY, "status": "active", "priority": priority},
+                )
+                session = FakeSession(FakeResponse(copy.deepcopy(response)))
+                client = ApiClient("http://api.example.test", session=session)  # type: ignore[arg-type]
+
+                self.assertEqual(
+                    client.discover_items(
+                        priority=UnhashableQueryString(priority),
+                        status="active",
+                    ),
+                    response,
+                )
+                self.assertEqual(
+                    session.calls,
+                    [
+                        (
+                            "http://api.example.test/api/items",
+                            5.0,
+                            {
+                                "status": "active",
+                                "priority": priority,
+                                "page": 1,
+                                "limit": 20,
+                            },
+                        )
+                    ],
+                )
+                self.assertIs(type(session.calls[0][2]["priority"]), str)
+
+    def test_discover_items_accepts_an_empty_priority_result(self) -> None:
+        response = collection_envelope(
+            data=[],
+            query={**LEGACY_QUERY, "priority": "normal"},
+        )
+        response["pagination"].update(total=0, totalPages=0)
+        session = FakeSession(FakeResponse(copy.deepcopy(response)))
+        client = ApiClient("http://api.example.test", session=session)  # type: ignore[arg-type]
+
+        self.assertEqual(client.discover_items(priority="normal"), response)
+
+    def test_discover_items_keeps_the_provider_order_for_priority_sort(self) -> None:
+        response = collection_envelope(
+            data=[
+                {"id": "item-2", "priority": "low"},
+                {"id": "item-3", "priority": "normal"},
+                {"id": "item-1", "priority": "high"},
+            ],
+            query={**LEGACY_QUERY, "sort": "priority", "order": "asc"},
+        )
+        response["pagination"]["total"] = 3
+        session = FakeSession(FakeResponse(copy.deepcopy(response)))
+        client = ApiClient("http://api.example.test", session=session)  # type: ignore[arg-type]
+
+        self.assertEqual(client.discover_items(sort="priority"), response)
+        self.assertEqual(
+            session.calls[0][2],
+            {"sort": "priority", "page": 1, "limit": 20},
+        )
+
+    def test_discover_items_requires_exact_priority_query_metadata(self) -> None:
+        sorted_query = {**LEGACY_QUERY, "sort": "priority", "order": "asc"}
+        cases = (
+            ("missing filter", {"priority": "high"}, LEGACY_QUERY),
+            (
+                "different filter",
+                {"priority": "high"},
+                {**LEGACY_QUERY, "priority": "low"},
+            ),
+            (
+                "null filter",
+                {"priority": "high"},
+                {**LEGACY_QUERY, "priority": None},
+            ),
+            (
+                "unrequested filter with sort",
+                {"sort": "priority"},
+                {**sorted_query, "priority": None},
+            ),
+            ("missing sort", {"sort": "priority"}, LEGACY_QUERY),
+            ("unrequested filter", {}, {**LEGACY_QUERY, "priority": None}),
+        )
+        for name, options, query in cases:
+            with self.subTest(name=name):
+                response = collection_envelope(
+                    data=[{"id": "item-1", "priority": "high"}],
+                    query=query,
+                )
+                client = ApiClient(
+                    "http://api.example.test",
+                    session=FakeSession(FakeResponse(response)),  # type: ignore[arg-type]
+                )
+
+                with self.assertRaisesRegex(ApiError, "query metadata"):
+                    client.discover_items(**options)  # type: ignore[arg-type]
+
+    def test_discover_items_rejects_invalid_priorities_when_requested(self) -> None:
+        requests_and_queries = (
+            ({"priority": "high"}, {**LEGACY_QUERY, "priority": "high"}),
+            (
+                {"sort": "priority"},
+                {**LEGACY_QUERY, "sort": "priority", "order": "asc"},
+            ),
+        )
+        invalid_items = (
+            {"id": "item-2"},
+            {"id": "item-2", "priority": None},
+            {"id": "item-2", "priority": "urgent"},
+            {"id": "item-2", "priority": "HIGH"},
+            {"id": "item-2", "priority": ["high"]},
+        )
+        cases = [
+            (options, query, item)
+            for options, query in requests_and_queries
+            for item in invalid_items
+        ]
+        cases.append((*requests_and_queries[0], {"id": "item-2", "priority": "low"}))
+        for options, query, item in cases:
+            with self.subTest(options=options, item=item):
+                response = collection_envelope(
+                    data=[{"id": "item-1", "priority": "high"}, item],
+                    query=query,
+                )
+                response["pagination"]["total"] = 2
+                client = ApiClient(
+                    "http://api.example.test",
+                    session=FakeSession(FakeResponse(response)),  # type: ignore[arg-type]
+                )
+
+                with self.assertRaisesRegex(ApiError, "item priority"):
+                    client.discover_items(**options)  # type: ignore[arg-type]
+
+    def test_existing_discovery_calls_do_not_require_item_priority(self) -> None:
+        for item in (
+            {"id": "item-1"},
+            {"id": "item-1", "priority": "high"},
+            {"id": "item-1", "priority": "future-value"},
+        ):
+            for options, query in (
+                ({}, LEGACY_QUERY),
+                (
+                    {"sort": "category"},
+                    {**LEGACY_QUERY, "sort": "category", "order": "asc"},
+                ),
+            ):
+                with self.subTest(item=item, options=options):
+                    response = collection_envelope(data=[item], query=query)
+                    session = FakeSession(FakeResponse(copy.deepcopy(response)))
+                    client = ApiClient("http://api.example.test", session=session)  # type: ignore[arg-type]
+
+                    self.assertEqual(client.discover_items(**options), response)  # type: ignore[arg-type]
+                    self.assertEqual(
+                        session.calls[0][2],
+                        {**options, "page": 1, "limit": 20},
+                    )
+
     def test_discover_items_requests_an_envelope_with_pagination_defaults(self) -> None:
         response = collection_envelope()
         session = FakeSession(FakeResponse(response))
@@ -1911,6 +2173,12 @@ class ApiClientTests(unittest.TestCase):
             {"label": MisleadingQueryString(" ")},
             {"q": ""},
             {"q": "\ud800"},
+            {"priority": ""},
+            {"priority": " high "},
+            {"priority": "HIGH"},
+            {"priority": "urgent"},
+            {"priority": 1},
+            {"priority": ["high"]},
             {"sort": "created"},
             {"sort": []},
             {"order": "descending"},
