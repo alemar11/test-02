@@ -19,6 +19,7 @@ uv run test-02 item item-1
 uv run test-02 vocabulary
 uv run test-02 items
 uv run test-02 items --label featured --status active --sort name --limit 5
+uv run test-02 items --priority high --sort priority
 uv run test-02 batch item-2 missing item-1
 uv run test-02 facets --label read-only --status active
 uv run test-02 summary
@@ -29,9 +30,10 @@ Use global `--base-url` and `--timeout` options before the command to point the
 client at another local API instance and set a finite, positive request timeout
 in seconds. The default timeout is `5.0`; invalid timeout values are rejected
 by the argument parser before the client or network is used. The `items`
-command supports `--status`, `--category`, `--label`, `--q`, `--sort`,
-`--order`, `--page`, and `--limit`. Supported sort values are `id`, `name`,
-`status`, and, when advertised by the provider, `category`. It prints
+command supports `--status`, `--category`, `--label`, `--q`, `--priority`,
+`--sort`, `--order`, `--page`, and `--limit`. `--priority` takes `low`,
+`normal`, or `high`. Supported sort values are `id`, `name`, `status`, and,
+when advertised by the provider, `category` and `priority`. It prints
 deterministic, sorted-key JSON with the complete discovery envelope:
 
 ```json
@@ -45,6 +47,7 @@ deterministic, sorted-key JSON with the complete discovery envelope:
         "read-only"
       ],
       "name": "First item",
+      "priority": "high",
       "status": "active"
     }
   ],
@@ -84,14 +87,21 @@ vocabulary = client.item_vocabulary()
 ```
 
 `discover_items()` validates options locally before sending a request. Blank
-filters, unsupported sorting, an order without a sort, pages outside 1 through
-JavaScript's maximum safe integer (`9007199254740991`), and limits outside 1
-through 100 raise `ApiError`. Transport failures, HTTP errors, invalid JSON, and
+filters, unknown priorities, unsupported sorting, an order without a sort,
+pages outside 1 through JavaScript's maximum safe integer
+(`9007199254740991`), and limits outside 1 through 100 raise `ApiError`. Transport failures, HTTP errors, invalid JSON, and
 malformed collection envelopes also have distinct `ApiError` messages.
 `list_items()` intentionally keeps the original unqueried
 `{ "data": [...] }` response compatibility and returns only the data array.
 Category sorting uses the provider's ordinal comparison, defaults to ascending
 order, and uses ascending item ID as the tie-breaker in either direction.
+Priority sorting follows `low`, `normal`, `high` and uses the same default
+order and tie-breaker.
+
+The returned `query` object must contain `priority` exactly when the request
+sent that filter. A missing or unexpected key raises `ApiError`. A provider
+without priority support answers `priority` and `sort="priority"` with HTTP
+400, which also raises `ApiError`.
 
 ## Item details
 
@@ -111,6 +121,8 @@ item = client.get_item("item-1")
 
 The client validates the returned `data` object, including its exact `id`,
 string `name`, `status`, and `category`, and its list of string `labels`.
+`priority` must be `low`, `normal`, or `high` when present. An item without it
+is valid, because older providers do not send it.
 Input IDs must be non-blank strings. IDs are percent-encoded as one URL path
 segment, so reserved characters cannot add a query or fragment. Unknown IDs
 retain the API's HTTP 404 error and the CLI's stderr-only exit status `1`.
@@ -308,9 +320,9 @@ for item in client.iter_items(
     print(item["id"], item["name"])
 ```
 
-The iterator accepts the same status, category, label, query, sort, and order
-filters as `discover_items()`. `page_size` must be an integer from 1 through
-100 and defaults to 100. `max_pages` must be positive and defaults to 1000.
+The iterator accepts the same status, category, label, query, priority, sort,
+and order options as `discover_items()`. `page_size` must be an integer from 1
+through 100 and defaults to 100. `max_pages` must be positive and defaults to 1000.
 No request is made until the iterator is advanced. It requests page 1 first,
 including for an empty result, then fetches one subsequent page at a time.
 
@@ -329,9 +341,9 @@ The `export` command writes the complete matching catalog to standard output:
 uv run test-02 export --sort name --order asc --page-size 100 --max-pages 1000
 ```
 
-It supports the same status, category, label, query, sort, and order filters as
-`items`, plus `--page-size` (1 through 100, default 100) and `--max-pages`
-(positive integer, default 1000). The CSV columns are `id`, `name`, `status`,
+It supports the same status, category, label, query, and order options as
+`items`, `--sort` by `id`, `name`, or `status`, plus `--page-size` (1 through
+100, default 100) and `--max-pages` (positive integer, default 1000). The CSV columns are `id`, `name`, `status`,
 `category`, and `labels`; labels is a compact JSON array in the provider's
 order. Standard-library CSV quoting preserves commas, quotes, and newlines in
 source values. The complete iterator is consumed before the header or any row
@@ -465,8 +477,9 @@ The discovery shape remains tested against the label-aware `test-01` contract fr
 candidate `73d294e027f99e0017d971410dd05c5f67561e55`. That provider accepts scalar
 `status`, `category`, `label`, `q`, `sort`, `order`, `page`, and `limit`
 controls. Queried reads return exactly `data`, `pagination`, and the normalized
-eight-field `query` metadata object. This repository consumes that contract
-without sharing Git history with or modifying `test-01`.
+eight-field `query` metadata object. A provider with priority support adds a
+ninth field, `priority`, only when the request sends that filter. This
+repository consumes that contract without sharing Git history with or modifying `test-01`.
 
 Category sorting is tested against the provider candidate at commit
 [`71851f2d600fb4b14c42329a7ff15ac113445c72`](https://github.com/alemar11/test-01/commit/71851f2d600fb4b14c42329a7ff15ac113445c72).
@@ -488,6 +501,21 @@ Then run `uv run test-02 --base-url http://127.0.0.1:3000 capabilities` and
 `uv run test-02 --base-url http://127.0.0.1:3000 items --sort category --order desc`
 from this repository. The result must preserve the full discovery envelope,
 category ordering, ID tie-breaker, filters, and pagination metadata.
+
+The priority filter and sort are checked against `test-01` commit
+`1df517cc0df9d4301fef8fec2f28d8979966a335`. Without the new options, the client
+also works with `test-01` at `c5100c8de51427f3984cf7a1eddfc0b90ea1b084`, which
+has no priorities. To reproduce the check, start the API from the first commit
+and run:
+
+```bash
+uv run test-02 --base-url http://127.0.0.1:3000 items --sort priority
+uv run test-02 --base-url http://127.0.0.1:3000 items --sort priority --order desc
+uv run test-02 --base-url http://127.0.0.1:3000 items --priority high
+```
+
+The first command returns `item-2` then `item-1`, the second returns the
+reverse, and the third returns only `item-1`.
 
 The facet tests mirror the separate provider contract from
 [provider PR #61](https://github.com/alemar11/test-01/pull/61), verified at

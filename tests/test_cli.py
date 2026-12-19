@@ -148,6 +148,7 @@ class CliTests(unittest.TestCase):
             category="core-service",
             label="featured",
             q="first",
+            priority=None,
             sort="name",
             order="desc",
             page=1,
@@ -183,12 +184,44 @@ class CliTests(unittest.TestCase):
             category=None,
             label=None,
             q=None,
+            priority=None,
             sort="category",
             order=None,
             page=1,
             limit=1,
         )
         self.assertEqual(output.getvalue(), json.dumps(envelope, indent=2, sort_keys=True) + "\n")
+
+    @patch("test_02.cli.ApiClient")
+    def test_items_delegates_priority_filter_and_sort(self, client_class) -> None:
+        client_class.return_value.discover_items.return_value = {"data": []}
+
+        with redirect_stdout(io.StringIO()):
+            result = main(["items", "--priority", "high", "--sort", "priority"])
+
+        self.assertEqual(result, 0)
+        client_class.return_value.discover_items.assert_called_once_with(
+            status=None,
+            category=None,
+            label=None,
+            q=None,
+            priority="high",
+            sort="priority",
+            order=None,
+            page=1,
+            limit=20,
+        )
+
+    @patch("test_02.cli.ApiClient")
+    def test_unknown_priority_is_rejected_before_client_creation(self, client_class) -> None:
+        errors = io.StringIO()
+
+        with redirect_stderr(errors), self.assertRaises(SystemExit) as raised:
+            main(["items", "--priority", "urgent"])
+
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("argument --priority: invalid choice", errors.getvalue())
+        client_class.assert_not_called()
 
     @patch("test_02.cli.ApiClient")
     def test_facets_prints_deterministic_filtered_label_counts(self, client_class) -> None:

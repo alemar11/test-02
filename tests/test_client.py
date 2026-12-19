@@ -869,6 +869,7 @@ class ApiClientTests(unittest.TestCase):
             {"sort": "created"},
             {"order": "asc"},
             {"label": "  "},
+            {"priority": "urgent"},
         )
 
         for options in invalid_options:
@@ -1147,6 +1148,32 @@ class ApiClientTests(unittest.TestCase):
                 with self.assertRaisesRegex(
                     ApiError,
                     "GET /api/items/item-1 returned",
+                ):
+                    client.get_item("item-1")
+
+    def test_get_item_validates_priority_only_when_present(self) -> None:
+        item = {
+            "id": "item-1",
+            "name": "First item",
+            "status": "active",
+            "category": "core-service",
+            "labels": ["featured"],
+        }
+
+        for accepted in (item, *({**item, "priority": p} for p in ("low", "normal", "high"))):
+            with self.subTest(accepted=accepted):
+                session = FakeSession(FakeResponse({"data": accepted}))
+                client = ApiClient("http://api.example.test", session=session)  # type: ignore[arg-type]
+                self.assertEqual(client.get_item("item-1"), accepted)
+
+        for priority in ("urgent", "HIGH", "", None, 1, ["high"]):
+            with self.subTest(rejected=priority):
+                session = FakeSession(
+                    FakeResponse({"data": {**item, "priority": priority}})
+                )
+                client = ApiClient("http://api.example.test", session=session)  # type: ignore[arg-type]
+                with self.assertRaisesRegex(
+                    ApiError, "GET /api/items/item-1 returned invalid item priority"
                 ):
                     client.get_item("item-1")
 
@@ -1459,6 +1486,107 @@ class ApiClientTests(unittest.TestCase):
                         "limit": 1,
                     },
                 )
+            ],
+        )
+
+    def test_discover_items_sends_priority_and_requires_its_echo(self) -> None:
+        for priority in ("low", "normal", "high"):
+            with self.subTest(priority=priority):
+                response = collection_envelope()
+                response["query"]["priority"] = priority
+                session = FakeSession(FakeResponse(response))
+                client = ApiClient("http://api.example.test", session=session)  # type: ignore[arg-type]
+
+                self.assertEqual(client.discover_items(priority=priority), response)
+                self.assertEqual(
+                    session.calls,
+                    [
+                        (
+                            "http://api.example.test/api/items",
+                            5.0,
+                            {"priority": priority, "page": 1, "limit": 20},
+                        )
+                    ],
+                )
+
+    def test_discover_items_rejects_missing_unexpected_or_wrong_priority_echo(
+        self,
+    ) -> None:
+        missing = collection_envelope()
+        unexpected = collection_envelope()
+        unexpected["query"]["priority"] = "high"
+        unexpected_null = collection_envelope()
+        unexpected_null["query"]["priority"] = None
+        wrong = collection_envelope()
+        wrong["query"]["priority"] = "low"
+
+        for name, options, response, message in (
+            ("sent but missing", {"priority": "high"}, missing, "invalid query metadata"),
+            ("not sent but returned", {}, unexpected, "invalid query metadata"),
+            ("not sent but null", {}, unexpected_null, "invalid query metadata"),
+            ("another value", {"priority": "high"}, wrong, "does not match the request"),
+        ):
+            with self.subTest(name=name):
+                session = FakeSession(FakeResponse(response))
+                client = ApiClient("http://api.example.test", session=session)  # type: ignore[arg-type]
+
+                with self.assertRaisesRegex(ApiError, message):
+                    client.discover_items(**options)
+
+    def test_discover_items_sorts_by_priority_without_a_priority_echo(self) -> None:
+        response = collection_envelope()
+        response["query"].update(sort="priority", order="desc")
+        session = FakeSession(FakeResponse(response))
+        client = ApiClient("http://api.example.test", session=session)  # type: ignore[arg-type]
+
+        self.assertEqual(
+            client.discover_items(sort="priority", order="desc"), response
+        )
+        self.assertEqual(
+            session.calls,
+            [
+                (
+                    "http://api.example.test/api/items",
+                    5.0,
+                    {"sort": "priority", "order": "desc", "page": 1, "limit": 20},
+                )
+            ],
+        )
+
+    def test_unsupported_sort_error_names_every_supported_field(self) -> None:
+        client = ApiClient(
+            "http://api.example.test",
+            session=FakeSession(FakeResponse(collection_envelope())),  # type: ignore[arg-type]
+        )
+
+        with self.assertRaises(ApiError) as raised:
+            client.discover_items(sort="created")
+        for field in ("id", "name", "status", "category", "priority"):
+            self.assertRegex(str(raised.exception), rf"\b{field}\b")
+
+    def test_iter_items_sends_priority_on_every_page(self) -> None:
+        responses = []
+        for page in (1, 2):
+            envelope = paged_collection_envelope(
+                page=page,
+                limit=1,
+                total=2,
+                total_pages=2,
+                data=[{"id": f"item-{page}"}],
+            )
+            envelope["query"].update(priority="high", sort="priority", order="asc")
+            responses.append(FakeResponse(envelope))
+        session = QueuedSession(responses)
+        client = ApiClient("http://api.example.test", session=session)  # type: ignore[arg-type]
+
+        items = list(client.iter_items(priority="high", sort="priority", page_size=1))
+
+        self.assertEqual([item["id"] for item in items], ["item-1", "item-2"])
+        self.assertEqual(
+            [params for _, _, params in session.calls],
+            [
+                {"priority": "high", "sort": "priority", "page": page, "limit": 1}
+                for page in (1, 2)
             ],
         )
 
@@ -1913,6 +2041,11 @@ class ApiClientTests(unittest.TestCase):
             {"q": "\ud800"},
             {"sort": "created"},
             {"sort": []},
+            {"priority": "urgent"},
+            {"priority": "HIGH"},
+            {"priority": " high "},
+            {"priority": ""},
+            {"priority": ["high"]},
             {"order": "descending"},
             {"order": {}},
             {"order": "asc"},

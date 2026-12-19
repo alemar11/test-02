@@ -10,19 +10,10 @@ import requests
 JsonObject = dict[str, Any]
 QueryValue = str | int
 MAX_PAGE = 9_007_199_254_740_991
+ITEM_PRIORITIES = ("low", "normal", "high")
 
 _COLLECTION_KEYS = {"data", "pagination", "query"}
 _PAGINATION_KEYS = {"page", "limit", "total", "totalPages"}
-_QUERY_KEYS = {
-    "status",
-    "category",
-    "label",
-    "q",
-    "sort",
-    "order",
-    "page",
-    "limit",
-}
 _FACET_ENVELOPE_KEYS = {"data", "filters"}
 _FACET_DATA_KEYS = {"total", "byLabel"}
 _FACET_FILTER_KEYS = {"status", "category", "label", "q"}
@@ -33,7 +24,7 @@ _SUMMARY_INSIGHT_KEYS = {"total", "matching", "filters"}
 _BATCH_ENVELOPE_KEYS = {"data", "missing"}
 _VOCABULARY_ENVELOPE_KEYS = {"data"}
 _VOCABULARY_DATA_KEYS = {"statuses", "categories", "labels"}
-_SORT_FIELDS = {"id", "name", "status", "category"}
+_SORT_FIELDS = {"id", "name", "status", "category", "priority"}
 _SORT_ORDERS = {"asc", "desc"}
 MAX_BATCH_IDS = 50
 _ITEM_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
@@ -340,6 +331,7 @@ class ApiClient:
         category: str | None = None,
         label: str | None = None,
         q: str | None = None,
+        priority: str | None = None,
         sort: str | None = None,
         order: str | None = None,
         page: int = 1,
@@ -351,6 +343,7 @@ class ApiClient:
             category=category,
             label=label,
             q=q,
+            priority=priority,
             sort=sort,
             order=order,
             page=page,
@@ -405,6 +398,7 @@ class ApiClient:
         category: str | None = None,
         label: str | None = None,
         q: str | None = None,
+        priority: str | None = None,
         sort: str | None = None,
         order: str | None = None,
         page_size: int = 100,
@@ -432,6 +426,7 @@ class ApiClient:
             category=category,
             label=label,
             q=q,
+            priority=priority,
             sort=sort,
             order=order,
             page=1,
@@ -455,6 +450,7 @@ class ApiClient:
                     category=category,
                     label=label,
                     q=q,
+                    priority=priority,
                     sort=sort,
                     order=order,
                     page=page_number,
@@ -706,6 +702,7 @@ def _discovery_query(
     category: str | None,
     label: str | None,
     q: str | None,
+    priority: str | None,
     sort: str | None,
     order: str | None,
     page: int,
@@ -727,11 +724,19 @@ def _discovery_query(
     category = filter_values["category"]
     label = filter_values["label"]
     q = filter_values["q"]
+    priority = _canonical_query_string("priority", priority)
     sort = _canonical_query_string("sort", sort)
     order = _canonical_query_string("order", order)
 
+    if priority is not None and priority not in ITEM_PRIORITIES:
+        raise ApiError(
+            "invalid discovery option 'priority': expected low, normal, or high"
+        )
     if sort is not None and sort not in _SORT_FIELDS:
-        raise ApiError("invalid discovery option 'sort': expected id, name, or status")
+        raise ApiError(
+            "invalid discovery option 'sort': "
+            "expected id, name, status, category, or priority"
+        )
     if order is not None and order not in _SORT_ORDERS:
         raise ApiError("invalid discovery option 'order': expected asc or desc")
     if order is not None and sort is None:
@@ -749,6 +754,7 @@ def _discovery_query(
         ("category", category),
         ("label", label),
         ("q", q),
+        ("priority", priority),
         ("sort", sort),
         ("order", order),
     ):
@@ -770,6 +776,9 @@ def _discovery_query(
         "page": page,
         "limit": limit,
     }
+    if priority is not None:
+        # The provider echoes this key only when the request has the filter.
+        expected_query["priority"] = priority
     return params, expected_query, normalized_queries
 
 
@@ -1065,7 +1074,7 @@ def _validate_collection_envelope(
         raise ApiError("GET /api/items returned invalid collection data")
     if not isinstance(pagination, dict) or set(pagination) != _PAGINATION_KEYS:
         raise ApiError("GET /api/items returned invalid pagination metadata")
-    if not isinstance(query, dict) or set(query) != _QUERY_KEYS:
+    if not isinstance(query, dict) or set(query) != set(expected_query):
         raise ApiError("GET /api/items returned invalid query metadata")
     for name, expected_value in expected_query.items():
         actual_value = query[name]
@@ -1119,6 +1128,9 @@ def _validate_item_envelope(
     labels = data["labels"]
     if not isinstance(labels, list) or not all(type(label) is str for label in labels):
         raise ApiError(f"{path} returned invalid item labels")
+    # Providers that predate priorities omit the field.
+    if "priority" in data and data["priority"] not in ITEM_PRIORITIES:
+        raise ApiError(f"{path} returned invalid item priority")
 
 
 def _validate_facet_envelope(
