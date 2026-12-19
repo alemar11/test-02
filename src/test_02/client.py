@@ -29,7 +29,7 @@ _FACET_FILTER_KEYS = {"status", "category", "label", "q"}
 _ITEM_DATA_KEYS = {"id", "name", "status", "category", "labels"}
 _SUMMARY_ENVELOPE_KEYS = {"data", "insights"}
 _SUMMARY_DATA_KEYS = {"total", "byStatus", "byCategory"}
-_SUMMARY_INSIGHT_KEYS = {"total", "matching", "byStatus", "filters"}
+_SUMMARY_INSIGHT_KEYS = {"total", "matching", "filters"}
 _BATCH_ENVELOPE_KEYS = {"data", "missing"}
 _VOCABULARY_ENVELOPE_KEYS = {"data"}
 _VOCABULARY_DATA_KEYS = {"statuses", "categories", "labels"}
@@ -1226,7 +1226,6 @@ def _validate_summary_envelope(
     grouping_maps = {
         "status counts": data["byStatus"],
         "category counts": data["byCategory"],
-        "insight status counts": insights["byStatus"],
     }
     for name, counts in grouping_maps.items():
         if not isinstance(counts, dict) or not all(
@@ -1242,8 +1241,6 @@ def _validate_summary_envelope(
 
     by_status = data["byStatus"]
     by_category = data["byCategory"]
-    if insights["byStatus"] != by_status:
-        raise ApiError(f"{path} returned inconsistent status insights")
 
     requested_status = expected_filters["status"]
     if (
