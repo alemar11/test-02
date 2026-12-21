@@ -135,6 +135,21 @@ def vocabulary_envelope(
     }
 
 
+def related_entry(item_id: str, reasons: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "item": {
+            "id": item_id,
+            "name": "Example",
+            "category": "core",
+            "status": "active",
+            "labels": ["export"],
+            "priority": "low",
+        },
+        "reasons": reasons,
+        "extra": True,
+    }
+
+
 def capability_manifest() -> dict[str, Any]:
     item_filter_controls = {
         "status": {
@@ -1282,6 +1297,139 @@ class ApiClientTests(unittest.TestCase):
                 with self.assertRaisesRegex(ApiError, message):
                     client.get_item("item-1")
 
+
+    def test_related_items_preserves_dot_segments_and_limit(self) -> None:
+        urls = []
+
+        class Recorder(requests.adapters.HTTPAdapter):
+            def send(self, request, **kwargs):
+                urls.append(request.url)
+                response = requests.Response()
+                response.status_code = 200
+                response._content = b'{"data":[],"limit":3,"total":0}'
+                return response
+
+        with requests.Session() as session:
+            session.mount("https://", Recorder())
+            client = ApiClient("https://api.example.test", session=session)
+            for item_id in (".", ".."):
+                client.related_items(item_id, limit=3)
+        self.assertEqual(urls, [
+            "https://api.example.test/api/items/%2E/related?limit=3",
+            "https://api.example.test/api/items/%2E%2E/related?limit=3",
+        ])
+
+    def test_related_items_preserves_ranked_and_additive_responses(self) -> None:
+        category = {"type": "category", "value": "core"}
+        label = {"type": "label", "value": "export", "extra": True}
+        future = {"type": "future", "value": "export"}
+        entries = [
+            related_entry("z", [category, label, future]),
+            related_entry("\U00010000", [category]),
+            related_entry("\ue000", [label]),
+        ]
+        for options, data, total in (
+            ({}, entries, 3),
+            ({"limit": 1}, entries[:1], 3),
+            ({"limit": 100}, [], 0),
+        ):
+            with self.subTest(options=options):
+                limit = options.get("limit", 5)
+                payload = {"total": total, "limit": limit, "data": data, "extra": 1}
+                session = FakeSession(FakeResponse(copy.deepcopy(payload)))
+                client = ApiClient("https://api.example.test", session=session)
+                self.assertEqual(client.related_items("a/b?", **options), payload)
+                self.assertEqual(session.calls, [
+                    ("https://api.example.test/api/items/a%2Fb%3F/related", 5.0, {"limit": limit})
+                ])
+
+    def test_related_items_rejects_bad_inputs_before_http(self) -> None:
+        session = FakeSession()
+        client = ApiClient("https://api.example.test", session=session)
+        for item_id in (None, 1, "", " \ufeff", "\ud800"):
+            with self.subTest(item_id=item_id), self.assertRaises(ApiError):
+                client.related_items(item_id)
+        for limit in (None, True, 1.0, "5", 0, 101):
+            with self.subTest(limit=limit), self.assertRaises(ApiError):
+                client.related_items("target", limit=limit)
+        self.assertEqual(session.calls, [])
+
+    def test_related_items_rejects_inconsistent_envelopes(self) -> None:
+        label = {"type": "label", "value": "export"}
+        a = related_entry("a", [label])
+        b = related_entry("b", [label])
+        invalid = [
+            {},
+            {"data": [], "total": 0},
+            {"data": [], "limit": 1},
+            {"total": 0, "limit": 1},
+            {"data": {}, "total": 0, "limit": 1},
+            {"data": [], "total": -1, "limit": 1},
+            {"data": [], "total": 1, "limit": 1},
+            {"data": [a], "total": 0, "limit": 1},
+            {"data": [a], "total": True, "limit": 1},
+            {"data": [a], "total": 1.0, "limit": 1},
+            {"data": [a], "total": 1, "limit": 2},
+            {"data": [a], "total": 1, "limit": 1.0},
+            {"data": [a], "total": 1, "limit": True},
+            {"data": [a, b], "total": 2, "limit": 1},
+        ]
+        for payload in invalid:
+            with self.subTest(payload=payload):
+                session = FakeSession(FakeResponse(payload))
+                client = ApiClient("https://api.example.test", session=session)
+                with self.assertRaises(ApiError):
+                    client.related_items("target", limit=1)
+
+    def test_related_items_rejects_invalid_entries_and_order(self) -> None:
+        label = {"type": "label", "value": "export"}
+        a = related_entry("a", [label])
+        b = related_entry("b", [label])
+        two = related_entry("c", [label, {"type": "category", "value": "core"}])
+        bad_lists = [
+            [a, a], [b, a], [a, two], [None], [{}],
+            [{"item": a["item"]}], [{"reasons": [label]}],
+        ]
+        for field in ("id", "name", "category", "status", "labels"):
+            item = a["item"].copy()
+            del item[field]
+            bad_lists.append([{**a, "item": item}])
+            bad_lists.append([{**a, "item": {**item, field: 1}}])
+        bad_lists.append([{**a, "item": {**a["item"], "labels": ["export", 1]}}])
+        for item_id in ("target", " "):
+            bad_lists.append([related_entry(item_id, [label])])
+        for reasons in (
+            None, {}, [], [None], [{}], [label, {**label, "extra": True}],
+            [{"value": "export"}], [{"type": "future"}],
+            [{"type": " ", "value": "export"}], [{"type": 1, "value": ""}],
+            [{"type": "future", "value": 1}], [{"type": "category", "value": "export"}],
+            [{"type": "label", "value": "core"}],
+        ):
+            bad_lists.append([{**a, "reasons": reasons}])
+        for data in bad_lists:
+            with self.subTest(data=data):
+                payload = {"data": data, "total": len(data), "limit": 5}
+                session = FakeSession(FakeResponse(payload))
+                client = ApiClient("https://api.example.test", session=session)
+                with self.assertRaises(ApiError):
+                    client.related_items("target")
+
+    def test_related_capability_is_optional_and_checked_when_present(self) -> None:
+        manifest = capability_manifest()
+        client = ApiClient("https://api.example.test", session=FakeSession(FakeResponse(manifest)))
+        self.assertEqual(client.capabilities(), manifest)
+        limit = {
+            "type": "integer", "cardinality": "single", "minimum": 1,
+            "maximum": 100, "default": 5,
+        }
+        manifest["capabilities"].append({
+            "id": "item-related", "method": "GET", "path": "/api/items/:id/related",
+            "controls": {"limit": limit},
+        })
+        self.assertEqual(client.capabilities(), manifest)
+        limit["default"] = 20
+        with self.assertRaisesRegex(ApiError, "item-related"):
+            client.capabilities()
 
     def test_get_items_returns_ordered_found_and_missing_partitions(self) -> None:
         response = batch_envelope(

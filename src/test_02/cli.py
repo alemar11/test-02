@@ -104,6 +104,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     item = commands.add_parser("item", help="Read one item by exact ID")
     item.add_argument("item_id", help="Exact item ID")
+    related = commands.add_parser("related", help="Read related items and reasons")
+    related.add_argument("item_id", help="Exact item ID")
+    related.add_argument("--limit", default="5", help="Maximum items (1 to 100, default 5)")
     commands.add_parser(
         "vocabulary",
         help="Read available item status, category, and label values",
@@ -185,6 +188,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         elif args.command == "item":
             payload = client.get_item(args.item_id)
+        elif args.command == "related":
+            try:
+                limit = _limit(args.limit)
+            except argparse.ArgumentTypeError as error:
+                raise ApiError(f"invalid related limit: {error}") from error
+            payload = client.related_items(args.item_id, limit=limit)
         elif args.command == "batch":
             payload = client.get_items(args.ids)
         elif args.command == "facets":
