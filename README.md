@@ -138,6 +138,26 @@ Input IDs must be non-blank strings. IDs are percent-encoded as one URL path
 segment, so reserved characters cannot add a query or fragment. Unknown IDs
 retain the API's HTTP 404 error and the CLI's stderr-only exit status `1`.
 
+## Related items
+
+`uv run test-02 related item-1 --limit 5` prints the complete response from
+`GET /api/items/{id}/related` as sorted-key JSON. Python callers can read
+the same envelope with `client.related_items("item-1", limit=5)`.
+
+Each entry in `data` contains an `item` and its `reasons`. Each shared category
+or label counts once. Items with more reasons come first, with ties broken
+by ascending item ID in UTF-16 order. The client checks this order and
+preserves extra fields and new reason types. The integer `limit` defaults to
+5 and ranges from 1 through 100. The client always sends it. The response
+echoes it and reports the full count in `total`, even when truncated.
+
+The live check used provider candidate
+`ee192e8514392bd089e015857a49f0b9167a18b8`. With its shipped fixtures,
+`item-1` has one related item, `item-2`, through the shared label `read-only`.
+Older manifests remain valid. Check `capabilities` for `item-related` before
+using this command on an older server. A missing route or unknown ID returns
+HTTP 404.
+
 ## Capability discovery
 
 The fixed `capabilities` command and `ApiClient.capabilities()` read

@@ -45,6 +45,34 @@ def run_cli(arguments: list[str]) -> tuple[int, str, str]:
 
 class CliTests(unittest.TestCase):
     @patch("test_02.cli.ApiClient")
+    def test_related_prints_sorted_envelope(self, client_class) -> None:
+        method = client_class.return_value.related_items
+        for options, limit in (([], 5), (["--limit", "100"], 100)):
+            with self.subTest(options=options):
+                payload = {"total": 0, "limit": limit, "data": [], "extra": {"z": 1, "a": 2}}
+                method.return_value = payload
+                result = run_cli(["related", "item-1", *options])
+                method.assert_called_once_with("item-1", limit=limit)
+                expected = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+                self.assertEqual(result, (0, expected, ""))
+                method.reset_mock()
+
+    @patch("test_02.client.requests.Session.get")
+    def test_related_rejects_bad_limits_without_http(self, get) -> None:
+        for value in ("0", "101", "1.5"):
+            with self.subTest(value=value):
+                code, output, errors = run_cli(["related", "item-1", "--limit", value])
+                self.assertEqual((code, output), (1, ""))
+                self.assertRegex(errors, r"^error: invalid related limit: .+\n$")
+        get.assert_not_called()
+
+    @patch("test_02.cli.ApiClient")
+    def test_related_reports_one_error_line(self, client_class) -> None:
+        message = "GET /api/items/missing/related returned HTTP 404"
+        client_class.return_value.related_items.side_effect = ApiError(message)
+        self.assertEqual(run_cli(["related", "missing"]), (1, "", f"error: {message}\n"))
+
+    @patch("test_02.cli.ApiClient")
     def test_capabilities_prints_deterministic_sorted_key_json(self, client_class) -> None:
         manifest = {
             "schemaVersion": 1,
