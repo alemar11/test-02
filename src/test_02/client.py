@@ -114,6 +114,19 @@ _REQUIRED_CAPABILITIES: dict[str, JsonObject] = {
     },
 }
 _OPTIONAL_CAPABILITIES: dict[str, JsonObject] = {
+    "item-related": {
+        "method": "GET",
+        "path": "/api/items/:id/related",
+        "controls": {
+            "limit": {
+                "type": "integer",
+                "cardinality": "single",
+                "minimum": 1,
+                "maximum": 100,
+                "default": 5,
+            },
+        },
+    },
     "item-batch": {
         "method": "GET",
         "path": "/api/items/batch",
@@ -314,6 +327,20 @@ class ApiClient:
         _validate_item_envelope(payload, item_id, encoded_item_id)
         return payload["data"]
 
+    def related_items(self, item_id: str, *, limit: int = 5) -> JsonObject:
+        """Return the ranked items and reasons supplied by the provider."""
+        item_id = _item_id(item_id)
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ApiError("invalid related limit: expected an integer from 1 to 100")
+        path = f"/api/items/{_item_path_segment(item_id)}/related"
+        payload = self._get(
+            path,
+            params={"limit": limit},
+            preserve_path_encoding=item_id in {".", ".."},
+        )
+        _validate_related_envelope(payload, item_id, limit, f"GET {path}")
+        return payload
+
     def get_items(self, ids: list[str]) -> JsonObject:
         """Return found items and missing IDs for one validated batch request."""
         requested_ids = _validate_batch_ids(ids)
@@ -509,11 +536,13 @@ class ApiClient:
                 # requests' URL preparation decodes percent-encoded unreserved
                 # characters, including the dots in %2E and %2E%2E. Prepare the
                 # request for normal session configuration, then restore the
-                # exact encoded URL before the adapter sends it.
+                # encoded path while keeping the prepared query.
                 prepared = self.session.prepare_request(
                     requests.Request("GET", url, params=params)
                 )
-                prepared.url = url
+                assert prepared.url is not None
+                _, separator, query = prepared.url.partition("?")
+                prepared.url = url + separator + query
                 response = self.session.send(prepared, timeout=self.timeout)
             else:
                 response = self.session.get(url, **request_options)
@@ -1127,16 +1156,72 @@ def _validate_item_envelope(
     if "data" not in payload:
         raise ApiError(f"{path} returned an invalid item envelope")
 
-    data = payload["data"]
+    data = _validate_item_data(payload["data"], path)
+    if data["id"] != expected_id:
+        raise ApiError(f"{path} returned item data with an unexpected id")
+
+
+def _validate_item_data(data: Any, path: str) -> JsonObject:
     if not isinstance(data, dict) or not _ITEM_DATA_KEYS.issubset(data):
         raise ApiError(f"{path} returned invalid item data")
-    if type(data["id"]) is not str or data["id"] != expected_id:
+    if type(data["id"]) is not str or not _ecmascript_trim(data["id"]):
         raise ApiError(f"{path} returned item data with an unexpected id")
     if any(type(data[name]) is not str for name in ("name", "status", "category")):
         raise ApiError(f"{path} returned invalid item data")
     labels = data["labels"]
     if not isinstance(labels, list) or not all(type(label) is str for label in labels):
         raise ApiError(f"{path} returned invalid item labels")
+    return data
+
+
+def _validate_related_envelope(
+    payload: JsonObject, item_id: str, limit: int, path: str
+) -> None:
+    data = payload.get("data")
+    total = payload.get("total")
+    if type(payload.get("limit")) is not int or payload["limit"] != limit:
+        raise ApiError(f"{path} returned an unexpected limit")
+    if type(total) is not int or total < 0:
+        raise ApiError(f"{path} returned an invalid total")
+    if not isinstance(data, list) or len(data) != min(limit, total):
+        raise ApiError(f"{path} returned inconsistent related data")
+
+    seen_ids = {item_id}
+    previous_rank = None
+    for entry in data:
+        if not isinstance(entry, dict):
+            raise ApiError(f"{path} returned an invalid related entry")
+        item = _validate_item_data(entry.get("item"), path)
+        if item["id"] in seen_ids:
+            raise ApiError(f"{path} returned a repeated or self-related item")
+        seen_ids.add(item["id"])
+
+        reasons = entry.get("reasons")
+        if not isinstance(reasons, list) or not reasons:
+            raise ApiError(f"{path} returned invalid reasons")
+        _validate_reasons(reasons, item, path)
+        rank = (-len(reasons), _ecmascript_ordinal_key(item["id"]))
+        if previous_rank is not None and rank < previous_rank:
+            raise ApiError(f"{path} returned related items out of order")
+        previous_rank = rank
+
+
+def _validate_reasons(reasons: list[Any], item: JsonObject, path: str) -> None:
+    seen = set()
+    for reason in reasons:
+        if not isinstance(reason, dict):
+            raise ApiError(f"{path} returned an invalid reason")
+        kind = reason.get("type")
+        value = reason.get("value")
+        if type(kind) is not str or not _ecmascript_trim(kind) or type(value) is not str:
+            raise ApiError(f"{path} returned an invalid reason")
+        if (kind, value) in seen:
+            raise ApiError(f"{path} returned a duplicate reason")
+        seen.add((kind, value))
+        if kind == "category" and value != item["category"]:
+            raise ApiError(f"{path} returned a mismatched category reason")
+        if kind == "label" and value not in item["labels"]:
+            raise ApiError(f"{path} returned a mismatched label reason")
 
 
 def _validate_facet_envelope(
